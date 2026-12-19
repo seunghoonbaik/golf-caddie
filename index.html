@@ -306,9 +306,11 @@ function detectHole(p) {
 }
 const currentHole = () => state.lock != null ? holes[state.lock] : (detected ? detected.h : null);
 
+const loopName = loop => (course?.metadata?.loop_names || {})[loop] || loop || "";
 function holeLabel(h) {
   if (!h) return "No hole detected";
-  return `${h.loop ? h.loop + " " : ""}${h.ref ?? "?"} · Par ${h.par ?? "?"}${h.hcp ? " · SI " + h.hcp : ""}`;
+  const n = loopName(h.loop);
+  return `${n ? n + " " : ""}${h.ref ?? "?"} · Par ${h.par ?? "?"}${h.hcp ? " · SI " + h.hcp : ""}`;
 }
 
 function buildHolePicker() {
@@ -317,7 +319,8 @@ function buildHolePicker() {
   const box = $("holeList"); box.innerHTML = "";
   for (const [loop, hs] of Object.entries(byLoop).sort()) {
     hs.sort((a, b) => (+a.ref || 0) - (+b.ref || 0));
-    const t = document.createElement("div"); t.className = "loopTitle"; t.textContent = loop; box.append(t);
+    const t = document.createElement("div"); t.className = "loopTitle";
+    t.textContent = loopName(loop) !== loop ? `${loopName(loop)} (${loop})` : loop; box.append(t);
     const g = document.createElement("div"); g.className = "grid4";
     for (const h of hs) {
       const b = document.createElement("button");

@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Caddie">
+<meta name="theme-color" content="#0d2a1f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="leaflet.css">
+<title>Caddie</title>
+<!--
+  Caddie - on-course shot logger for the golf-cinematic project.
+  Single file, no build step. Course data: course.json (from tools/fetch_course.py).
+  Data never leaves the phone unless you press Export.
+  Map data © OpenStreetMap contributors (ODbL). Leaflet © Volodymyr Agafonkin (BSD-2).
+  Desk test without GPS: open with ?sim=1, tap 📍 then tap the map to "stand" there.
+-->
+<style>
+  :root {
+    --bg: #0d2a1f; --panel: #10251c; --ink: #f4f7f2; --dim: #9fb6a8;
+    --hit: #19a463; --ball: #e2a02b; --warn: #e5533d; --line: #ffd84a;
+    --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 16px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
+  body { display: flex; flex-direction: column; }
+  button { font: inherit; color: inherit; border: 0; border-radius: 12px; cursor: pointer; }
+
+  header { padding: calc(var(--safe-t) + 6px) 10px 6px; display: flex; gap: 8px; align-items: center; background: var(--bg); }
+  .step { width: 40px; height: 44px; background: #1d3d30; font-size: 20px; }
+  #holeBox { flex: 1; display: flex; flex-direction: column; align-items: center; background: #1d3d30;
+    border-radius: 12px; padding: 4px 6px; min-height: 44px; justify-content: center; }
+  #holeNum { font-size: 20px; font-weight: 700; }
+  #holeInfo { font-size: 12px; color: var(--dim); }
+  #holeInfo .lock { color: var(--line); }
+  #gps { min-width: 66px; height: 44px; padding: 0 8px; border-radius: 12px; font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; background: #444; }
+  #gps.good { background: #1f8a4c; } #gps.ok { background: #b27a12; } #gps.bad { background: var(--warn); }
+
+  #mapWrap { position: relative; flex: 1; min-height: 160px; }
+  #map { position: absolute; inset: 0; background: #d9e7c9; }
+  .fab { position: absolute; right: 10px; width: 44px; height: 44px; border-radius: 22px; z-index: 500;
+    background: rgba(13,42,31,.88); font-size: 20px; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+  #btnFit { bottom: 12px; } #btnSim { bottom: 62px; display: none; } #btnSim.on { background: var(--line); color: #000; }
+  .hl { font: 700 11px/18px system-ui; color: #000; background: #fff; border-radius: 9px; padding: 0 5px;
+    border: 2px solid #333; white-space: nowrap; transform: translate(-50%, -50%); display: inline-block; }
+
+  #panel { background: var(--panel); padding: 8px 10px calc(var(--safe-b) + 8px); display: flex; flex-direction: column; gap: 8px; }
+  #dist { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+  .d { background: #1a3328; border-radius: 10px; padding: 4px 0; }
+  .d b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; }
+  .d span { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+  .d.t b { color: #ff7b6b; }
+  #clubs { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+  #clubs button { height: 42px; background: #24453a; font-weight: 700; font-size: 15px; }
+  #clubs button.sel { background: var(--ink); color: #0d2a1f; }
+  #actions { display: grid; grid-template-columns: 1fr 2.2fr 1.4fr; gap: 6px; }
+  #actions button { height: 60px; font-weight: 800; font-size: 18px; }
+  #btnUndo { background: #3a4a44; font-size: 15px !important; }
+  #btnHit { background: var(--hit); font-size: 24px !important; letter-spacing: .04em; }
+  #btnHit:disabled { background: #2f4a3f; color: #7d978a; }
+  #btnBall { background: var(--ball); color: #1b1300; font-size: 15px !important; }
+  #foot { display: grid; grid-template-columns: 1.6fr 1fr .6fr; gap: 6px; }
+  #foot button { height: 40px; background: #1d3d30; font-size: 14px; font-weight: 600; }
+  #btnExport .badge { background: var(--warn); border-radius: 9px; padding: 0 7px; margin-left: 6px; font-size: 12px; }
+
+  dialog { border: 0; border-radius: 16px; background: #13291f; color: var(--ink); width: min(94vw, 520px);
+    max-height: 80vh; padding: 14px; }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  dialog h3 { margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px 0;
+    border-bottom: 1px solid #23453a; font-size: 14px; }
+  .row small { color: var(--dim); }
+  .pill { background: #24453a; padding: 8px 12px; border-radius: 10px; }
+  .danger { background: var(--warn) !important; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0 12px; }
+  .grid4 button { height: 44px; background: #24453a; font-weight: 700; }
+  .loopTitle { font-size: 13px; color: var(--dim); margin-top: 6px; }
+  #toast { position: fixed; left: 50%; top: calc(var(--safe-t) + 64px); transform: translateX(-50%);
+    background: #000c; padding: 10px 16px; border-radius: 12px; z-index: 2000; font-weight: 600;
+    opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw; text-align: center; }
+  #toast.show { opacity: 1; }
+  .flash { animation: flash .5s; } @keyframes flash { from { filter: brightness(2); } to { filter: none; } }
+  .leaflet-control-attribution { font-size: 9px !important; }
+</style>
+</head>
+<body>
+<header>
+  <button class="step" id="btnPrev" aria-label="Previous hole">◀</button>
+  <div id="holeBox" role="button" aria-label="Choose OSM hole">
+    <div id="holeNum">Hole 1</div>
+    <div id="holeInfo">Loading course…</div>
+  </div>
+  <button class="step" id="btnNext" aria-label="Next hole">▶</button>
+  <div id="gps">GPS…</div>
+</header>
+
+<div id="mapWrap">
+  <div id="map"></div>
+  <button class="fab" id="btnSim" title="Simulation: tap map to set your position">📍</button>
+  <button class="fab" id="btnFit" title="Fit hole">⌖</button>
+</div>
+
+<section id="panel">
+  <div id="dist">
+    <div class="d"><b id="dF">–</b><span>Front</span></div>
+    <div class="d"><b id="dC">–</b><span>Centre</span></div>
+    <div class="d"><b id="dB">–</b><span>Back</span></div>
+    <div class="d t" id="dTbox"><b id="dT">–</b><span>Target ✕</span></div>
+  </div>
+  <div id="clubs"></div>
+  <div id="actions">
+    <button id="btnUndo">Undo</button>
+    <button id="btnHit" disabled>HIT</button>
+    <button id="btnBall">Ball here</button>
+  </div>
+  <div id="foot">
+    <button id="btnExport">Export CSV</button>
+    <button id="btnLog">Log</button>
+    <button id="btnSet">⚙︎</button>
+  </div>
+</section>
+
+<dialog id="dlgHoles"><h3>Which hole are you on?</h3><div id="holeList"></div>
+  <p><button class="pill" id="btnAuto">Auto-detect</button> <button class="pill" onclick="this.closest('dialog').close()">Close</button></p></dialog>
+<dialog id="dlgLog"><h3>Logged events</h3><div id="logList"></div>
+  <p><button class="pill" onclick="this.closest('dialog').close()">Close</button></p></dialog>
+<dialog id="dlgSet"><h3>Settings</h3>
+  <div class="row"><span>Distances in</span><button class="pill" id="btnUnits">yards</button></div>
+  <div class="row"><span>Keep screen on<br><small>Uses more battery</small></span><button class="pill" id="btnWake">off</button></div>
+  <div class="row"><span>Round<br><small id="roundInfo"></small></span><button class="pill danger" id="btnNew">New round</button></div>
+  <p style="font-size:12px;color:#9fb6a8">Data is stored only on this phone. Export after each few holes:
+    iOS may clear website data that isn't used for a while. Add Caddie to your Home Screen.<br>
+    Map data © OpenStreetMap contributors (ODbL). Course: <span id="courseName"></span></p>
+  <p><button class="pill" onclick="this.closest('dialog').close()">Close</button></p></dialog>
+<div id="toast"></div>
+
+<script src="leaflet.js"></script>
+<script>
+"use strict";
+// ---------------------------------------------------------------- config
+const BAG = ["DR","3W","5W","4H","5I","6I","7I","8I","9I","PW","GW","SW","LW","PT"];
+const LS_KEY = "caddie.v1";
+const SIM = new URLSearchParams(location.search).has("sim");
+const R = 6371008.8, YD = 0.9144;
+const STYLE = {
+  course:  { color: "#9cc27e", weight: 1, fillColor: "#bfe0a3", fillOpacity: 1 },
+  rough:   { stroke: false, fillColor: "#a9d18f", fillOpacity: 1 },
+  range:   { stroke: false, fillColor: "#cfe6b8", fillOpacity: 1 },
+  fairway: { color: "#5fae52", weight: 1, fillColor: "#7cc46b", fillOpacity: 1 },
+  water:   { color: "#3f86c0", weight: 1, fillColor: "#6fb3e8", fillOpacity: 1 },
+  tee:     { color: "#5a9a4a", weight: 1, fillColor: "#9fd88b", fillOpacity: 1 },
+  bunker:  { color: "#cdb57c", weight: 1, fillColor: "#f2e2b1", fillOpacity: 1 },
+  green:   { color: "#2e8f5a", weight: 1, fillColor: "#4fd08a", fillOpacity: 1 },
+  path:    { color: "#efe9d8", weight: 2, opacity: .9 },
+  hole:    { color: "#ffffff", weight: 2, opacity: .85, dashArray: "6 6" },
+};
+
+// ---------------------------------------------------------------- state
+const blank = () => ({ round_id: new Date().toISOString(), hole: 1, units: "yd", wake: false,
+                       lock: null, events: [], exported: 0, lastShotHoleIdx: null });
+let state;
+try { state = Object.assign(blank(), JSON.parse(localStorage.getItem(LS_KEY) || "{}")); }
+catch { state = blank(); }
+const save = () => { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { toast("Could not save! Export now."); } };
+
+let course = null, holes = [], greens = {}, fix = null, detected = null, club = null, target = null;
+let setMeMode = false, lastUserMove = 0, fittedFor = null;
+
+// ---------------------------------------------------------------- helpers
+const $ = id => document.getElementById(id);
+const rad = d => d * Math.PI / 180;
+function dist(a, b) {           // haversine, a/b = [lat, lon]
+  const h = Math.sin(rad(b[0]-a[0])/2)**2 + Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(rad(b[1]-a[1])/2)**2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function proj(o) {               // local east/north metres about origin o
+  const kx = rad(1) * R * Math.cos(rad(o[0])), ky = rad(1) * R;
+  return { xy: p => [(p[1]-o[1])*kx, (p[0]-o[0])*ky] };
+}
+function segDist(p, pts) {       // min distance (m) from p to polyline pts
+  const P = proj(p); let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, ay] = P.xy(pts[i]), [bx, by] = P.xy(pts[i+1]);
+    const dx = bx-ax, dy = by-ay, L2 = dx*dx + dy*dy;
+    const t = L2 ? Math.max(0, Math.min(1, -(ax*dx + ay*dy) / L2)) : 0;
+    best = Math.min(best, Math.hypot(ax + t*dx, ay + t*dy));
+  }
+  return best;
+}
+function inRing(p, ring) {
+  let hit = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [yi, xi] = ring[i], [yj, xj] = ring[j];
+    if ((yi > p[0]) !== (yj > p[0]) && p[1] < (xj-xi)*(p[0]-yi)/(yj-yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+const fmt = m => m == null || !isFinite(m) ? "–" : String(Math.round(state.units === "yd" ? m / YD : m));
+function isoLocal(d) {
+  const p = (n, w = 2) => String(n).padStart(w, "0");
+  const off = -d.getTimezoneOffset(), a = Math.abs(off);
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:` +
+         `${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}${off >= 0 ? "+" : "-"}${p(Math.floor(a/60))}:${p(a%60)}`;
+}
+let toastT;
+function toast(msg, ms = 2200) {
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), ms);
+}
+const cssColor = s => s && CSS.supports("color", s) ? s : null;
+
+// ---------------------------------------------------------------- map
+const map = L.map("map", { zoomControl: false, preferCanvas: true, maxZoom: 21, minZoom: 12,
+                           zoomSnap: 0.25, attributionControl: true, tap: true });
+map.setView([52.5, -1.5], 7);
+new ResizeObserver(() => map.invalidateSize({ pan: false })).observe(document.getElementById("map"));              // initial view (UK) until course/GPS arrive
+map.attributionControl.setPrefix(false).addAttribution("© OpenStreetMap contributors");
+map.on("dragstart", () => lastUserMove = Date.now());
+map.on("zoomstart", e => { if (!map._fitting) lastUserMove = Date.now(); });
+const holeLayer = L.layerGroup().addTo(map);
+map.createPane("top").style.zIndex = 450;   // above course shapes (400), below hole labels (600)
+const topR = L.canvas({ pane: "top" });
+const meAcc = L.circle([0, 0], { radius: 1, color: "#2b7cff", weight: 1, fillOpacity: .12, interactive: false, renderer: topR });
+const meDot = L.circleMarker([0, 0], { radius: 8, color: "#fff", weight: 3, fillColor: "#2b7cff", fillOpacity: 1, interactive: false, renderer: topR });
+const tgtDot = L.circleMarker([0, 0], { radius: 9, color: "#fff", weight: 3, fillColor: "#ff4b3a", fillOpacity: 1, interactive: false, renderer: topR });
+const tgtLine = L.polyline([], { color: "#ff4b3a", weight: 3, dashArray: "4 6", interactive: false, renderer: topR });
+const curLine = L.polyline([], { color: "#ffd84a", weight: 4, opacity: .95, interactive: false, renderer: topR });
+
+function fitHole(force = false) {
+  const h = currentHole();
+  const pts = [];
+  if (h) pts.push(h.pts[0], h.greenCentre);
+  if (fix) pts.push([fix.lat, fix.lon]);
+  if (!pts.length) return;
+  if (!force && Date.now() - lastUserMove < 20000) return;   // don't fight the user
+  progFit(L.latLngBounds(pts).pad(0.15), { maxZoom: 19 });
+}
+function progFit(bounds, opts = {}) {      // programmatic fit: not counted as a user move
+  map._fitting = true;
+  map.invalidateSize({ pan: false });       // panel/fonts may have changed the map's height
+  map.fitBounds(bounds, { animate: false, ...opts });
+  setTimeout(() => map._fitting = false, 100);
+}
+
+async function loadCourse() {
+  try {
+    const r = await fetch("course.json", { cache: "no-cache" });
+    course = await r.json();
+  } catch (e) {
+    $("holeInfo").textContent = "course.json missing – see README";
+    return;
+  }
+  const kinds = {};
+  for (const f of course.features) (kinds[f.properties.kind] ||= []).push(f);
+  for (const k of ["course","range","rough","fairway","water","tee","bunker","green","path","hole"]) {
+    if (!kinds[k]) continue;
+    L.geoJSON({ type: "FeatureCollection", features: kinds[k] },
+              { style: STYLE[k], interactive: false }).addTo(map);
+  }
+  for (const f of kinds.pin || []) {
+    const [lon, lat] = f.geometry.coordinates;
+    L.circleMarker([lat, lon], { radius: 3, color: "#c00", fillOpacity: 1, interactive: false }).addTo(map);
+  }
+  for (const f of kinds.green || []) {
+    if (f.geometry.type === "Polygon")
+      greens[f.properties.index] = f.geometry.coordinates[0].map(([x, y]) => [y, x]);
+  }
+  holes = (kinds.hole || []).map((f, i) => {
+    const p = f.properties, pts = f.geometry.coordinates.map(([x, y]) => [y, x]);
+    const ring = greens[p.green];
+    const gc = ring ? ring.slice(0, -1).reduce((a, q) => [a[0] + q[0], a[1] + q[1]], [0, 0])
+                         .map(v => v / (ring.length - 1)) : pts[pts.length - 1];
+    return { idx: i, ref: p.ref, par: p.par, hcp: p.handicap, loop: p.loop || "", pts, ring, greenCentre: gc };
+  });
+  for (const h of holes) {
+    const mid = h.pts[Math.floor(h.pts.length / 2)];
+    const bg = cssColor(h.loop);
+    L.marker(mid, { interactive: false, icon: L.divIcon({ className: "", iconSize: null,
+      html: `<span class="hl" style="${bg ? `border-color:${bg}` : ""}">${h.ref ?? "?"}</span>` }) }).addTo(holeLayer);
+  }
+  curLine.addTo(map);
+  const b = course.metadata.bbox;
+  progFit([[b[1], b[0]], [b[3], b[2]]]);
+  $("courseName").textContent = course.metadata.course_name;
+  buildHolePicker();
+  if (fix) onFix(fix.lat, fix.lon, fix.acc);   // GPS may have arrived before the course
+  render();
+}
+
+// ---------------------------------------------------------------- hole logic
+function detectHole(p) {
+  let best = null;
+  for (const h of holes) {
+    const d = segDist(p, h.pts);
+    if (!best || d < best.d) best = { h, d };
+  }
+  return best;
+}
+const currentHole = () => state.lock != null ? holes[state.lock] : (detected ? detected.h : null);
+
+function holeLabel(h) {
+  if (!h) return "No hole detected";
+  return `${h.loop ? h.loop + " " : ""}${h.ref ?? "?"} · Par ${h.par ?? "?"}${h.hcp ? " · SI " + h.hcp : ""}`;
+}
+
+function buildHolePicker() {
+  const byLoop = {};
+  holes.forEach(h => (byLoop[h.loop || "holes"] ||= []).push(h));
+  const box = $("holeList"); box.innerHTML = "";
+  for (const [loop, hs] of Object.entries(byLoop).sort()) {
+    hs.sort((a, b) => (+a.ref || 0) - (+b.ref || 0));
+    const t = document.createElement("div"); t.className = "loopTitle"; t.textContent = loop; box.append(t);
+    const g = document.createElement("div"); g.className = "grid4";
+    for (const h of hs) {
+      const b = document.createElement("button");
+      b.textContent = `${h.ref ?? "?"} (P${h.par ?? "?"})`;
+      const c = cssColor(h.loop); if (c) b.style.borderBottom = `4px solid ${c}`;
+      b.onclick = () => { state.lock = h.idx; save(); $("dlgHoles").close(); fitHole(true); render(); };
+      g.append(b);
+    }
+    box.append(g);
+  }
+}
+
+// ---------------------------------------------------------------- GPS
+function onFix(lat, lon, acc) {
+  fix = { lat, lon, acc, t: Date.now() };
+  const p = [lat, lon];
+  meAcc.setLatLng(p).setRadius(acc).addTo(map);
+  meDot.setLatLng(p).addTo(map);
+  if (holes.length) {
+    detected = detectHole(p);
+    // a locked hole unlocks itself when you walk onto another hole's tee
+    if (state.lock != null && detected && detected.h.idx !== state.lock && dist(p, detected.h.pts[0]) < 30) {
+      state.lock = null; save();
+    }
+  }
+  const h = currentHole();
+  if (h && fittedFor !== h.idx) { fittedFor = h.idx; fitHole(); }
+  render();
+}
+
+function startGPS() {
+  if (SIM) {
+    $("btnSim").style.display = "block";
+    $("gps").textContent = "SIM"; $("gps").className = "ok";
+    return;
+  }
+  if (!("geolocation" in navigator)) { $("gps").textContent = "No GPS"; return; }
+  navigator.geolocation.watchPosition(
+    pos => onFix(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
+    err => {
+      $("gps").textContent = "GPS off"; $("gps").className = "bad";
+      if (err.code === 1) toast("Location blocked. iPhone Settings → Privacy & Security → Location Services → Safari Websites → While Using", 6000);
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  setInterval(renderGps, 1000);
+}
+
+function renderGps() {
+  const g = $("gps");
+  if (SIM) return;
+  if (!fix) { g.textContent = "GPS…"; g.className = ""; return; }
+  const age = (Date.now() - fix.t) / 1000;
+  g.textContent = age > 15 ? `old ${Math.round(age)}s` : `±${Math.round(fix.acc)} m`;
+  g.className = age > 15 || fix.acc > 20 ? "bad" : fix.acc > 8 ? "ok" : "good";
+}
+
+// ---------------------------------------------------------------- distances
+function greenDistances(p, h) {
+  const c = dist(p, h.greenCentre);
+  if (!h.ring || inRing(p, h.ring)) return { f: null, c, b: null };
+  const P = proj(p), [cx, cy] = P.xy(h.greenCentre), L0 = Math.hypot(cx, cy);
+  const ux = cx / L0, uy = cy / L0, ts = [];
+  const r = h.ring.map(P.xy);
+  for (let i = 0; i < r.length - 1; i++) {         // ray from p through centre vs each edge
+    const [ax, ay] = r[i], [bx, by] = r[i+1], ex = bx-ax, ey = by-ay;
+    const den = ux * ey - uy * ex; if (Math.abs(den) < 1e-9) continue;
+    const t = (ax * ey - ay * ex) / den, s = (ax * uy - ay * ux) / den;
+    if (t > 0 && s >= 0 && s <= 1) ts.push(t);
+  }
+  return ts.length ? { f: Math.min(...ts), c, b: Math.max(...ts) } : { f: null, c, b: null };
+}
+
+// ---------------------------------------------------------------- render
+function render() {
+  const h = currentHole();
+  $("holeNum").textContent = `Hole ${state.hole}`;
+  $("holeInfo").innerHTML = (state.lock != null ? '<span class="lock">🔒 </span>' : "") + holeLabel(h);
+  curLine.setLatLngs(h ? h.pts : []);
+  const p = fix ? [fix.lat, fix.lon] : null;
+  const gd = h && p ? greenDistances(p, h) : {};
+  $("dF").textContent = fmt(gd.f); $("dC").textContent = fmt(gd.c); $("dB").textContent = fmt(gd.b);
+  if (target && p) {
+    tgtDot.setLatLng(target).addTo(map);
+    tgtLine.setLatLngs([p, target]).addTo(map);
+    $("dT").textContent = fmt(dist(p, target));
+  } else {
+    tgtDot.remove(); tgtLine.remove(); $("dT").textContent = "–";
+  }
+  for (const b of $("clubs").children) b.classList.toggle("sel", b.dataset.club === club);
+  $("btnHit").disabled = !club;
+  $("btnHit").textContent = club ? `HIT · ${club}` : "HIT";
+  const unsaved = state.events.length - state.exported;
+  $("btnExport").innerHTML = "Export CSV" + (unsaved > 0 ? `<span class="badge">${unsaved}</span>` : "");
+  $("btnUnits").textContent = state.units === "yd" ? "yards" : "metres";
+  $("btnWake").textContent = state.wake ? "on" : "off";
+  const shots = state.events.filter(e => e.event_type === "shot").length;
+  $("roundInfo").textContent = `${shots} shots, started ${new Date(state.round_id).toLocaleString()}`;
+  renderGps();
+}
+
+// ---------------------------------------------------------------- actions
+function push(ev, grp) { state.events.push({ ...ev, grp }); }
+
+function hit() {
+  if (!club) return toast("Pick a club first");
+  if (!fix) return toast("No GPS position yet");
+  const age = (Date.now() - fix.t) / 1000;
+  if (!SIM && (fix.acc > 25 || age > 15) &&
+      !confirm(`GPS is weak (±${Math.round(fix.acc)} m, ${Math.round(age)} s old). Log anyway?`)) return;
+  const h = currentHole();
+  // auto-advance: first shot from the tee of a different OSM hole -> next round hole
+  if (h && state.lastShotHoleIdx != null && h.idx !== state.lastShotHoleIdx &&
+      dist([fix.lat, fix.lon], h.pts[0]) < 45) {
+    const prevHoleShots = state.events.filter(e => e.event_type === "shot" && e.hole === state.hole).length;
+    if (prevHoleShots > 0) { state.hole += 1; toast(`Hole ${state.hole}`); }
+  }
+  const n = state.events.filter(e => e.event_type === "shot" && e.hole === state.hole).length + 1;
+  const sid = `${state.hole}-${n}`, ts = isoLocal(new Date()), grp = `${sid}@${Date.now()}`;
+  const base = { hole: state.hole, club, shot_id: sid, loop: h?.loop ?? "", osm_ref: h?.ref ?? "",
+                 par: h?.par ?? "", note: SIM ? "sim" : "" };
+  if (target) push({ ...base, timestamp: ts, event_type: "target", lat: +target[0].toFixed(7),
+                     lon: +target[1].toFixed(7), accuracy_m: "" }, grp);
+  push({ ...base, timestamp: ts, event_type: "shot", lat: +fix.lat.toFixed(7), lon: +fix.lon.toFixed(7),
+         accuracy_m: Math.round(fix.acc * 10) / 10 }, grp);
+  if (h) state.lastShotHoleIdx = h.idx;
+  save();
+  toast(`Logged ${sid} · ${club}${target ? " + target" : ""}`);
+  $("btnHit").classList.remove("flash"); void $("btnHit").offsetWidth; $("btnHit").classList.add("flash");
+  target = null;
+  if (club !== "PT") club = null;          // force a fresh club choice (putter stays selected)
+  render();
+}
+
+function ballHere() {
+  const last = [...state.events].reverse().find(e => e.event_type === "shot");
+  if (!last) return toast("No shot to attach this to");
+  if (!fix) return toast("No GPS position yet");
+  push({ ...last, timestamp: isoLocal(new Date()), event_type: "landed", lat: +fix.lat.toFixed(7),
+         lon: +fix.lon.toFixed(7), accuracy_m: Math.round(fix.acc * 10) / 10, note: "ball here" },
+       `${last.shot_id}-landed@${Date.now()}`);
+  save(); toast(`Ball position saved for ${last.shot_id}`); render();
+}
+
+function undo() {
+  if (!state.events.length) return toast("Nothing to undo");
+  const grp = state.events[state.events.length - 1].grp;
+  const evs = state.events.filter(e => e.grp === grp);
+  const what = evs.map(e => e.event_type).join(" + ");
+  if (!confirm(`Undo ${evs[0].shot_id} (${evs[0].club}: ${what})?`)) return;
+  state.events = state.events.filter(e => e.grp !== grp);
+  state.exported = Math.min(state.exported, state.events.length);
+  const lastShot = [...state.events].reverse().find(e => e.event_type === "shot");
+  if (!lastShot) state.lastShotHoleIdx = null;
+  save(); render();
+}
+
+const COLS = ["timestamp","lat","lon","hole","club","event_type","shot_id","accuracy_m","loop","osm_ref","par","note"];
+function toCSV() {
+  const esc = v => { v = v ?? ""; v = String(v); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  return [COLS.join(","), ...state.events.map(e => COLS.map(c => esc(e[c])).join(","))].join("\n") + "\n";
+}
+
+async function exportCSV() {
+  if (!state.events.length) return toast("Nothing logged yet");
+  const d = new Date(state.round_id), p = n => String(n).padStart(2, "0");
+  const name = `caddie_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.csv`;
+  const file = new File([toCSV()], name, { type: "text/csv" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: name });
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+    state.exported = state.events.length; save(); render();
+    toast(`Exported ${state.events.length} rows`);
+  } catch (e) {
+    if (e.name !== "AbortError") toast("Export failed: " + e.message);
+  }
+}
+
+function showLog() {
+  const box = $("logList"); box.innerHTML = "";
+  if (!state.events.length) box.textContent = "Nothing logged yet.";
+  [...state.events].map((e, i) => [e, i]).reverse().forEach(([e, i]) => {
+    const r = document.createElement("div"); r.className = "row";
+    const t = e.timestamp.slice(11, 19);
+    r.innerHTML = `<span><b>${e.shot_id}</b> ${e.event_type} · ${e.club}<br><small>${t} · ${e.loop} ${e.osm_ref}` +
+                  `${e.accuracy_m !== "" ? " · ±" + e.accuracy_m + " m" : ""}</small></span>`;
+    const sel = document.createElement("select");
+    sel.innerHTML = BAG.map(c => `<option${c === e.club ? " selected" : ""}>${c}</option>`).join("");
+    sel.onchange = () => { state.events.filter(x => x.grp === e.grp).forEach(x => x.club = sel.value); save(); render(); };
+    const del = document.createElement("button"); del.className = "pill danger"; del.textContent = "✕";
+    del.onclick = () => { if (confirm(`Delete this ${e.event_type}?`)) { state.events.splice(i, 1);
+      state.exported = Math.min(state.exported, state.events.length); save(); showLog(); render(); } };
+    const right = document.createElement("span"); right.append(sel, " ", del);
+    r.append(right); box.append(r);
+  });
+  $("dlgLog").showModal();
+}
+
+let wakeLock = null;
+async function setWake(on) {
+  try {
+    if (on && "wakeLock" in navigator) { wakeLock = await navigator.wakeLock.request("screen"); }
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    else if (on) { toast("Keep-screen-on not supported here"); }
+  } catch (e) { toast("Keep-screen-on failed: " + e.message); }
+}
+document.addEventListener("visibilitychange", () => {
+  if (state.wake && document.visibilityState === "visible") setWake(true);
+});
+
+// ---------------------------------------------------------------- wire-up
+for (const c of BAG) {
+  const b = document.createElement("button"); b.textContent = c; b.dataset.club = c;
+  b.onclick = () => { club = club === c ? null : c; render(); };
+  $("clubs").append(b);
+}
+map.on("click", e => {
+  const p = [e.latlng.lat, e.latlng.lng];
+  if (SIM && setMeMode) { onFix(p[0], p[1], 4); return; }
+  target = p; render();
+});
+$("dTbox").onclick = () => { target = null; render(); };
+$("btnHit").onclick = hit;
+$("btnBall").onclick = ballHere;
+$("btnUndo").onclick = undo;
+$("btnExport").onclick = exportCSV;
+$("btnLog").onclick = showLog;
+$("btnSet").onclick = () => { render(); $("dlgSet").showModal(); };
+$("btnFit").onclick = () => fitHole(true);
+$("btnSim").onclick = () => { setMeMode = !setMeMode; $("btnSim").classList.toggle("on", setMeMode);
+  toast(setMeMode ? "Tap the map to move yourself" : "Tap the map to set a target"); };
+$("holeBox").onclick = () => $("dlgHoles").showModal();
+$("btnAuto").onclick = () => { state.lock = null; save(); $("dlgHoles").close(); render(); };
+$("btnPrev").onclick = () => { state.hole = Math.max(1, state.hole - 1); save(); render(); };
+$("btnNext").onclick = () => {
+  state.hole += 1; save(); render();
+  if (state.events.length - state.exported > 0) toast("Tip: Export CSV now and then as a backup");
+};
+$("btnUnits").onclick = () => { state.units = state.units === "yd" ? "m" : "yd"; save(); render(); };
+$("btnWake").onclick = () => { state.wake = !state.wake; save(); setWake(state.wake); render(); };
+$("btnNew").onclick = () => {
+  const unsaved = state.events.length - state.exported;
+  if (!confirm(unsaved > 0 ? `${unsaved} events are NOT exported. Delete them and start a new round?`
+                           : "Start a new round? (This round's log will be cleared.)")) return;
+  const units = state.units; state = blank(); state.units = units; save(); $("dlgSet").close(); render();
+};
+
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+loadCourse();
+startGPS();
+render();
+</script>
+</body>
+</html>

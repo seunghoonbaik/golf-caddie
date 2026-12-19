@@ -150,6 +150,7 @@ const BAG = ["DR","3W","5W","4H","5I","6I","7I","8I","9I","PW","GW","SW","LW","P
 const LS_KEY = "caddie.v1";
 const SIM = new URLSearchParams(location.search).has("sim");
 const R = 6371008.8, YD = 0.9144;
+const MAX_HOLE_DIST = 70;   // m: further than this from every hole line = "no mapped hole" (don't guess)
 const STYLE = {
   course:  { color: "#9cc27e", weight: 1, fillColor: "#bfe0a3", fillOpacity: 1 },
   rough:   { stroke: false, fillColor: "#a9d18f", fillOpacity: 1 },
@@ -308,7 +309,7 @@ const currentHole = () => state.lock != null ? holes[state.lock] : (detected ? d
 
 const loopName = loop => (course?.metadata?.loop_names || {})[loop] || loop || "";
 function holeLabel(h) {
-  if (!h) return "No hole detected";
+  if (!h) return holes.length ? "No mapped hole here · tap ▶ at each tee" : "No hole detected";
   const n = loopName(h.loop);
   return `${n ? n + " " : ""}${h.ref ?? "?"} · Par ${h.par ?? "?"}${h.hcp ? " · SI " + h.hcp : ""}`;
 }
@@ -341,6 +342,7 @@ function onFix(lat, lon, acc) {
   meDot.setLatLng(p).addTo(map);
   if (holes.length) {
     detected = detectHole(p);
+    if (detected && detected.d > MAX_HOLE_DIST) detected = null;
     // a locked hole unlocks itself when you walk onto another hole's tee
     if (state.lock != null && detected && detected.h.idx !== state.lock && dist(p, detected.h.pts[0]) < 30) {
       state.lock = null; save();
